@@ -40,7 +40,8 @@ musex/            Python stdlib-only implementation (no pip deps)
   daemon.py       Unix-socket daemon: auth → schema → ACL → approval → cage → audit
   policy.py       ACL engine (default deny, deny beats allow, canonical paths)
   yamlmini.py     minimal YAML subset parser for policy.yaml
-  auth.py         HMAC-SHA256 signed envelopes, nonce+timestamp replay guard
+  auth.py         Ed25519/HMAC signed envelopes, nonce+timestamp replay guard
+  ed25519.py      pure-Python RFC 8032 signing (stdlib only)
   schema.py       strict job schema; unknown adapter/verb/field rejected
   worker.py       subprocess cage: Seatbelt profile (macOS), timeout+kill, scrubbed env
   adapters.py     Blender adapter argv (--python-exit-code 1)
@@ -58,7 +59,7 @@ cd ~/workspace/musex
 python3 -m unittest discover -s tests -v
 ```
 
-27 tests, stdlib only, fake Blender — no real Blender needed. On Linux
+30 tests, stdlib only, fake Blender — no real Blender needed. On Linux
 the Seatbelt cage is unavailable; the daemon logs `cage_unavailable`
 per job and runs with ACL + scrubbed env + timeout only. On macOS it
 generates a Seatbelt profile per job and runs the worker under
@@ -80,7 +81,7 @@ python3 -m musex --state-dir /tmp/musex-demo/state approve film-render-1
 python3 -m musex --state-dir /tmp/musex-demo/state stop
 ```
 
-## How Mac install would work later (NOT executed)
+## Mac install (as executed Dec 20, 2026)
 
 1. Copy this tree to the Mac (e.g. `~/github.com/simagix/musex`),
    Ken reviews the diff first.
@@ -103,10 +104,10 @@ python3 -m musex --state-dir /tmp/musex-demo/state stop
 
 1. **Approval channel:** CLI first (`musex approve <job-id>`). App tap
    is the recommended end state; the parked-job API already supports it.
-2. **Transport:** local Unix socket + signed envelopes. Envelopes are
-   authenticated end-to-end, so a remote transport (paired-device
-   channel, Tailscale forwarder, self-hosted relay) can be added later
-   without trusting it. Still Ken's decision which one.
+2. **Transport:** local Unix socket + file-drop inbox/outbox through the
+   paired-device file channel. Envelopes are authenticated end-to-end
+   (Ed25519), so the transport itself is never trusted. Admin verbs are
+   refused from files; approval stays local.
 3. **Language:** Python, stdlib only. Revisit at publish time for TCC
    identity (app bundle / Go / Swift).
 4. **Repo rename/publish:** `simagix/musex`, Apache 2.0 — still Ken's
@@ -114,9 +115,11 @@ python3 -m musex --state-dir /tmp/musex-demo/state stop
 
 ## Design choices / deviations from spec
 
-- **HMAC-SHA256 paired key** instead of a keypair: no Ed25519 in the
-  stdlib; one Mac + one client; `clients.json` is 0600. Envelope format
-  is unchanged if asymmetric signing replaces it later.
+- **Ed25519 signing** (pure-Python RFC 8032 in `musex/ed25519.py`,
+  stdlib only): Muse holds the private seed, the daemon stores only the
+  public key — no shared secret crosses chat or the file channel, and
+  revocation is `musex unpair muse-cloud`. HMAC pairing remains for
+  local CLI clients. `clients.json` is 0600.
 - **policy.yaml kept**, via a small YAML-subset parser (`yamlmini.py`)
   supporting exactly the spec's format; anything outside the subset is
   a parse error and the daemon fails closed.
