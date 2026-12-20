@@ -1,0 +1,17 @@
+# MuseX rulebook — Ken owns this file; Muse cannot write it.
+# Default deny. A capability does nothing until a rule opens its door.
+version: 1
+default: deny
+
+rules:
+  # Cheap, reversible: previews run while the daemon is up.
+  - verb: blender.preview
+    path: ~/BlenderJobs/**
+    approval: auto
+    constraints: { timeout_s: 600, network: false }
+
+  # Expensive/final: renders park until Ken approves.
+  - verb: blender.render
+    path: ~/BlenderJobs/**
+    approval: ask
+    constraints: { timeout_s: 7200, network: false }
