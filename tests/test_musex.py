@@ -2,7 +2,9 @@
 
 Run from ~/workspace/musex:  python3 -m unittest discover -s tests -v
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import sys
@@ -14,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from musex import client  # noqa: E402
+from musex import __version__, cli, client  # noqa: E402
 from musex import ed25519
 from musex.auth import ClientStore, sign, sign_ed25519  # noqa: E402
 from musex.daemon import Daemon, DaemonConfig  # noqa: E402
@@ -39,6 +41,20 @@ rules:
     approval: ask
     constraints: {{ timeout_s: 10, network: false }}
 """
+
+
+class VersionTest(unittest.TestCase):
+    def test_version_file_and_cli(self):
+        version_file = Path(__file__).resolve().parent.parent / "VERSION"
+        expected = version_file.read_text().strip()
+        self.assertRegex(expected, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(__version__, expected)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                self.assertRaises(SystemExit) as ctx:
+            cli.main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"v{expected}")
 
 
 class MuseXTest(unittest.TestCase):

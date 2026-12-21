@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import client
+from . import __version__, client
 from .auth import ClientStore
 from .daemon import Daemon, DaemonConfig
 
@@ -26,6 +26,8 @@ def _config(args: argparse.Namespace) -> DaemonConfig:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="musex",
                                      description="MuseX local capability daemon")
+    parser.add_argument("--version", action="version",
+                        version=f"v{__version__}")
     parser.add_argument("--state-dir", default="~/.musex")
     parser.add_argument("--blender-bin", default="blender")
     sub = parser.add_subparsers(dest="cmd", required=True)
