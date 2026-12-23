@@ -20,7 +20,7 @@ rsync -a --exclude '__pycache__' "$SRC/musex/" "$DEST/musex/"
 rsync -a --exclude '__pycache__' "$SRC/tests/" "$DEST/tests/"
 mkdir -p "$DEST/examples"
 cp "$SRC/examples/policy.yaml" "$DEST/examples/policy.yaml"
-cp "$SRC/README.md" "$SRC/musex-daemon-spec.md" "$SRC/VERSION" "$DEST/" 2>/dev/null || true
+cp "$SRC/README.md" "$SRC/SECURITY.md" "$SRC/CHANGELOG.md" "$SRC/musex-daemon-spec.md" "$SRC/VERSION" "$DEST/" 2>/dev/null || true
 
 if [ ! -f "$STATE/policy.yaml" ]; then
   cp "$SRC/examples/policy.yaml" "$STATE/policy.yaml"
@@ -72,5 +72,9 @@ sleep 2
 echo "== daemon status =="
 python3 -m musex --state-dir "$STATE" status || { echo "daemon not answering; check $STATE/daemon.log"; exit 1; }
 echo
+echo "Jobs refuse until you pin the rulebook (v0.3.0):"
+echo "  python3 -m musex --state-dir ~/.musex policy-accept"
+echo "  chmod 400 ~/.musex/policy.yaml"
+echo "  python3 -m musex --state-dir ~/.musex status   # pin state ok"
 echo "MuseX is running. Kill switch:  python3 -m musex --state-dir ~/.musex stop   (from $DEST)"
 echo "Approve parked renders:          python3 -m musex --state-dir ~/.musex approve <job-id>"

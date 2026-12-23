@@ -5,6 +5,10 @@ MuseX holds them, and only opens the doors on Ken's list.
 
 > Codex has Astra. I built MuseX.
 
+**Watch / read:** [film — "MuseX: Mac Access Broker for Muse"](https://youtu.be/GJTPYD9fqGw)
+· [Short — "My AI has no hands. So I built it a doorman."](https://youtube.com/shorts/qQhaVrVl_-w)
+· [blog — "Codex Has Astra. I Built MuseX."](https://www.simagix.com/2026/12/codex-has-astra-i-built-musex.html)
+
 Muse sends typed, signed requests — `blender.preview`, `blender.render`,
 `video.compress` —
 never shell commands. The daemon checks each request against Ken's
@@ -31,16 +35,18 @@ ever, by design.
 ## Status
 
 v0.1.0 live on Ken's Mac mini since Dec 20, 2026 (daemon + Blender).
-v0.2.0 (adapter registry + `video.compress`) built and tested in
-staging Dec 21, 2026; live Mac test pending Ken's review. Repo
-private while security questions are tightened. Spec:
+v0.2.0 (adapter registry + `video.compress`) live-proven Dec 23, 2026.
+v0.3.0 adds policy/clients hash pinning, Ken-held remote approval,
+status heartbeat, and [`SECURITY.md`](SECURITY.md) (VERSION held at
+0.3.0 while loose ends close). Repo private while security
+questions are tightened. Spec:
 [`musex-daemon-spec.md`](musex-daemon-spec.md).
 
 ## Layout
 
 ```
 musex/            Python stdlib-only implementation (no pip deps)
-  daemon.py       Unix-socket daemon: auth → schema → ACL → approval → cage → audit
+  daemon.py       Unix-socket daemon: pin gate → auth → schema → ACL → approval → cage → audit
   policy.py       ACL engine (default deny, deny beats allow, canonical paths)
   yamlmini.py     minimal YAML subset parser for policy.yaml
   auth.py         Ed25519/HMAC signed envelopes, nonce+timestamp replay guard
@@ -50,7 +56,8 @@ musex/            Python stdlib-only implementation (no pip deps)
   adapters.py     adapter registry: per-app rules, daemon-owned argv
   audit.py        append-only JSONL audit log
   client.py       job builder + socket client
-  cli.py          musex serve/stop/status/approve/reject/pair/unpair/submit
+  cli.py          musex serve/stop/status/approve/reject/policy-accept/pair/unpair/submit
+                  + approver-keygen/pair-approver/sign-approval
 tests/            unittest acceptance suite + fake Blender/ffmpeg
 examples/         example policy.yaml
 ```
@@ -62,7 +69,7 @@ cd ~/workspace/musex
 python3 -m unittest discover -s tests -v
 ```
 
-42 tests, stdlib only, fake Blender/ffmpeg — no real binaries needed. On Linux
+58 tests, stdlib only, fake Blender/ffmpeg — no real binaries needed. On Linux
 the Seatbelt cage is unavailable; the daemon logs `cage_unavailable`
 per job and runs with ACL + scrubbed env + timeout only. On macOS it
 generates a Seatbelt profile per job and runs the worker under
@@ -75,6 +82,7 @@ mkdir -p /tmp/musex-demo/state
 cp examples/policy.yaml /tmp/musex-demo/state/policy.yaml   # adjust paths
 python3 -m musex --state-dir /tmp/musex-demo/state pair muse-ken --key-out /tmp/musex-demo/client.key
 python3 -m musex --state-dir /tmp/musex-demo/state --blender-bin /path/to/blender serve &
+python3 -m musex --state-dir /tmp/musex-demo/state policy-accept   # pin policy+clients (v0.3.0)
 python3 -m musex --state-dir /tmp/musex-demo/state submit \
   --key-file /tmp/musex-demo/client.key --job-id film-preview-1 \
   --verb preview --resource ~/BlenderJobs/film1 --scene scene.py --frames 1,240
@@ -105,12 +113,14 @@ python3 -m musex --state-dir /tmp/musex-demo/state stop
 
 ## Phase 1 defaults for spec §9 open decisions
 
-1. **Approval channel:** CLI first (`musex approve <job-id>`). App tap
-   is the recommended end state; the parked-job API already supports it.
+1. **Approval channel:** local CLI (`musex approve <job-id>`) plus
+   Ken-held signed remote approval through the inbox. An app tap
+   wrapping the same signature is the recommended end state.
 2. **Transport:** local Unix socket + file-drop inbox/outbox through the
    paired-device file channel. Envelopes are authenticated end-to-end
    (Ed25519), so the transport itself is never trusted. Admin verbs are
-   refused from files; approval stays local.
+   refused from files; the one file-carried exception is a remote
+   approval signed by Ken's approver key (below).
 3. **Language:** Python, stdlib only. Revisit at publish time for TCC
    identity (app bundle / Go / Swift).
 4. **Repo rename/publish:** `simagix/musex`, Apache 2.0 — still Ken's
@@ -129,9 +139,26 @@ python3 -m musex --state-dir /tmp/musex-demo/state stop
 - **Inputs travel in the envelope** (base64 + sha256) and are
   materialized into the daemon-owned spool; re-hashed before execution
   and again at approval, so changed inputs are refused.
-- **Admin commands** (approve/reject/stop/status) use the 0600 socket
-  as same-user local trust — i.e. Ken at his own machine. Job submission
-  always requires a signed envelope.
+- **Admin commands** (approve/reject/stop/status/policy-accept) use
+  the 0600 socket as same-user local trust — i.e. Ken at his own
+  machine. Job submission always requires a signed envelope.
+- **Policy/clients hash pinning** (v0.3.0): sha256 of `policy.yaml`
+  and `clients.json` pinned in `policy-pins.json` (0400), written
+  only by local `musex policy-accept`. Mismatch/missing/writable pin
+  fails closed until Ken accepts. See [`SECURITY.md`](SECURITY.md)
+  for the honest threat model and known limits.
+- **Remote approval** (v0.3.0, Ken-held key): `musex approver-keygen
+  --out <seed file>` (0600, never printed), `musex pair-approver ken
+  <public_key>`, `musex policy-accept`. A parked job's `input_hash`
+  appears in the parked result and `~/.musex/status.json`; Ken signs
+  offline with `musex sign-approval --approver ken --key-file <seed>
+  --job-id <id> --status-file ~/.musex/status.json --out approval.json`
+  and the envelope travels through `~/.musex/inbox/`. Approvers are
+  distinct from submitters and cannot submit; approvals expire
+  within an hour and nonces are single-use across restarts.
+- **Status heartbeat:** `~/.musex/status.json` (atomic, 1s while
+  serving) with pin state and per-job queued/parked/running state,
+  elapsed, and last event; `musex status` includes it.
 - **Network grants** in a rule are rejected (no rule grants network;
   the cage denies it regardless).
 - **ffmpeg is preset-only** (v0.2.0): `video.compress` takes a preset

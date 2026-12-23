@@ -1,6 +1,44 @@
 # Changelog
 
-## 0.2.0 — 2026-12-21 (staging; live Mac test pending Ken home)
+## 0.3.0 — 2026-12-23 (staging; VERSION held at 0.3.0 per Ken)
+
+- Repo hygiene: GitHub Actions CI (ubuntu + macos × Python
+  3.10/3.12/3.13, full unittest suite), README links to the film,
+  Short, and blog, `.gitignore` excludes local probes/scratch
+  envelopes/seeds. Live-proven Dec 23: pin gate, Ken-held remote
+  approval of a parked render, status heartbeat.
+
+- Remote approval with a Ken-held key: approver Ed25519 public keys
+  live in pin-protected `clients.json` with `role: approver`
+  (distinct from every submitter identity/key; approvers cannot
+  submit). A parked `ask` job can be approved from anywhere by a
+  signed approval envelope through the inbox binding job_id +
+  input_hash, expiring within an hour, nonce single-use across
+  restarts. Replay/expired/wrong-hash/wrong-key/unknown-approver
+  are rejected and audited; local socket `musex approve` unchanged.
+  CLI: `approver-keygen` (seed to 0600 file, never printed),
+  `pair-approver` (local; then `policy-accept`), `sign-approval`
+  (offline; `--status-file` reads the parked input_hash).
+- Status heartbeat: daemon writes `~/.musex/status.json` atomically
+  on every transition and once a second while serving — pin state,
+  approvers, parked/running/queued lists, per-job state, elapsed,
+  last event, input_hash. `musex status` includes the heartbeat and
+  shows the last one (marked stale) when the daemon is down.
+- 58 tests (fake Blender + fake ffmpeg), stdlib only.
+
+- Policy/clients hash pinning: daemon pins sha256 of `policy.yaml`
+  and `clients.json` in `~/.musex/policy-pins.json` (mode 0400),
+  written only by local socket-admin `musex policy-accept` — never
+  file transport. Missing/mismatched/malformed/writable pin fails
+  closed: submit and approve/execute refuse with a clear reason,
+  status shows pin state, blocks and accepts are audited. Accept
+  refuses to pin a malformed policy/clients file. Editing the
+  rulebook or pairing/unpairing a client now takes effect only
+  after Ken accepts locally.
+- `SECURITY.md`: honest threat model — execution discipline, not
+  file access; courier trust; known limits stated plainly.
+
+## 0.2.0 — 2026-12-23 (live-proven on Ken's Mac; committed private)
 
 - Adapter registry (`musex/adapters.py`): each adapter declares its
   executable config, counted verbs, per-verb param schema, validation,

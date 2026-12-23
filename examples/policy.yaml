@@ -1,4 +1,6 @@
-# MuseX rulebook — Ken owns this file; Muse cannot write it.
+# MuseX rulebook — Ken owns this file. After any edit (or pairing
+# change), run `musex policy-accept` locally: the daemon hash-pins
+# this file + clients.json and refuses jobs until Ken accepts.
 # Default deny. A capability does nothing until a rule opens its door.
 version: 1
 default: deny

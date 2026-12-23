@@ -115,10 +115,25 @@ Rules:
 
 ## 4. The ACL — Ken's rulebook
 
-One file: `~/.musex/policy.yaml`. **Ken owns it. Muse cannot write
-it** — it is outside every adapter's allowlist, and a test proves a
-job attempting to write it fails. The daemon watches it and reloads
-on change; a malformed policy fails closed (deny all, log loudly),
+One file: `~/.musex/policy.yaml`. **Ken owns it.** It is outside
+every adapter's allowlist, and a test proves a job attempting to
+write it fails. But the courier file channel can write files on the
+Mac, so ownership alone is intent, not enforcement. Since v0.3.0
+the daemon therefore **hash-pins** `policy.yaml` and
+`clients.json`: sha256 of both recorded in
+`~/.musex/policy-pins.json` (mode 0400), written only by the local
+socket-admin command `musex policy-accept` — never file transport.
+Missing pin, mismatch, malformed pin, or a writable pin file fails
+closed: no job submits or executes, status shows pin state, blocks
+and accepts are audited. Accept refuses to pin a malformed
+policy/clients file. Editing the rulebook or pairing/unpairing a
+client takes effect only after Ken accepts locally;
+`chmod 400 ~/.musex/policy.yaml` is a recommended cheap layer.
+Honest limit: arbitrary same-user file write can replace the pin
+too — a replaced pin is writable by default and rejected as
+untrusted, and every accept is audited, but MuseX does not defend
+against an attacker who already has Ken's session (see
+`SECURITY.md`). A malformed policy also fails closed (deny all),
 never open.
 
 ```yaml
@@ -167,7 +182,8 @@ Semantics:
   `~/BlenderJobs/../.ssh` does not sneak through. `~` expansion is
   the daemon's, against Ken's home, never the client's string.
 - **Policy changes are audited** with before/after hash, so a loosened
-  rule is visible in the log with a timestamp.
+  rule is visible in the log with a timestamp — and, since v0.3.0,
+  inert until Ken runs `musex policy-accept` locally.
 
 Day-to-day handling: Ken writes ~10 rules once. Adding a capability
 later = adding one rule, deliberately. That is the entire ACL UX.
@@ -204,12 +220,32 @@ and approves or rejects that one job. Approval is:
 - **Recorded.** Who approved, when, through which channel, in the
   audit log.
 
-Channel (open decision, §9): Muse app tap (recommended — Ken is
-often on his phone), `musex approve <job-id>` CLI fallback, or the
-legacy `APPROVED` file during migration only. Approval is a
-checkpoint against accidents and over-eagerness; it is **not**
-authentication against an attacker who already owns the Mac, and
-the README says so plainly.
+Channels: local `musex approve <job-id>` (socket admin), and
+remote approval signed by Ken's own Ed25519 approver key
+(implemented v0.3.0). Approver public keys live in pin-protected
+`clients.json` with `role: approver` — distinct from every
+submitter identity/key, unable to submit jobs, paired locally and
+effective only after `policy-accept`. The approval envelope
+(`{type: approval, version, approver, job_id, input_hash,
+issued_at, expires_at, nonce, signature}`) travels through the
+inbox; the courier carries it, Ken authored it, Muse cannot forge
+it. `input_hash` binds verb/resource/params/inputs/outputs;
+expiry is at most one hour; nonces are single-use across restarts
+(persisted in `~/.musex/approval-nonces.json`). Replay, expiry,
+wrong hash/key, and unknown approver are rejected and audited,
+and the pin gate runs before any approver is named. A Muse app
+tap wrapping the same signature remains the recommended end
+state. Approval is a checkpoint against accidents and
+over-eagerness; it is **not** authentication against an attacker
+who already owns the Mac, and the README says so plainly.
+
+**Status heartbeat:** the daemon writes `~/.musex/status.json`
+atomically on every job transition and once a second while
+serving — pin state, approver names, parked/running/queued lists,
+and per-job state/elapsed/last-event/input_hash. Muse reads
+progress from the heartbeat instead of polling the outbox;
+`musex status` includes it and shows the last heartbeat (stale)
+when the daemon is down. No percent-complete inside a worker.
 
 ## 7. Worker cage
 
@@ -322,8 +358,10 @@ Hard rules for every adapter:
 - **The daemon is a high-value target.** It holds OS rights and runs
   always. Defenses: default-deny ACL, authenticated clients, Unix
   socket not LAN port, no network for workers, audit log, kill
-  switch. It does not defend against an attacker who already has
-  Ken's Mac session — nothing at this layer does.
+  switch, and (v0.3.0) policy/clients hash pinning so a silent
+  rulebook edit via the courier channel cannot take effect. It
+  does not defend against an attacker who already has Ken's Mac
+  session — nothing at this layer does. Full model: `SECURITY.md`.
 - **Approval fatigue is a real failure mode.** A bad diff approved
   tired is still approved. Mitigations: previews that show the
   actual change, per-job single-use approvals, `ask` reserved for
@@ -343,11 +381,20 @@ Hard rules for every adapter:
   allow; symlink escape (`../`) refused after canonicalization;
   malformed policy → deny all; policy file unwritable by any job
   (test tries, fails).
+- **Pinning (v0.3.0):** missing pin blocks; tampered policy blocks;
+  tampered clients blocks before auth; writable pin untrusted;
+  `policy-accept` from file transport refused; approve under a
+  mismatched pin stays parked; accept restores service.
 - **Auth:** unsigned/wrong-key/replayed envelope denied; unpaired
   client denied; socket not reachable from LAN.
 - **Approvals:** `ask` job parks without executing; approval runs
   exactly the hashed inputs; changed inputs after approval refused;
-  expired parked job never runs.
+  expired parked job never runs. Remote approval: Ken-held key via
+  inbox runs a parked job; replayed nonce, expired envelope, wrong
+  input_hash, wrong key, and unknown approver rejected + audited;
+  approver cannot submit and submitter key cannot approve; pairing
+  an approver blocks until `policy-accept`. Heartbeat: status.json
+  shows parked/running/done with elapsed and last event.
 - **Cage:** worker writing outside job dir fails; worker network
   attempt fails; env contains no secrets; timeout kills process
   group; crashing scene reports `failed` with exit code.

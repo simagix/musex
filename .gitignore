@@ -2,4 +2,11 @@ __pycache__/
 *.pyc
 .DS_Store
 *.key
+*.seed
 .musex/
+# local probes and scratch envelopes, never repo content
+probe_*.py
+cloud-preview-*.json
+first-job-scene.py
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*

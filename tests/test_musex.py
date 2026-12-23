@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musex import __version__, adapters, cli, client  # noqa: E402
 from musex import ed25519
-from musex.auth import ClientStore, sign, sign_ed25519  # noqa: E402
+from musex.auth import (ClientStore, job_input_hash, sign,  # noqa: E402
+                        sign_approval, sign_ed25519)
 from musex.daemon import Daemon, DaemonConfig  # noqa: E402
 from musex.policy import Policy  # noqa: E402
 from musex.worker import seatbelt_profile, stderr_tail  # noqa: E402
@@ -94,6 +95,10 @@ class MuseXTest(unittest.TestCase):
             time.sleep(0.02)
         self.sock = cfg.socket_path
         self._n = 0
+        # v0.3.0: jobs refuse until Ken pins policy+clients locally.
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        assert accepted["status"] == "ok", accepted
+        assert accepted["pin"]["state"] == "ok", accepted
 
     def tearDown(self):
         self.daemon.stop()
@@ -227,11 +232,18 @@ class MuseXTest(unittest.TestCase):
         self.assertIn("(deny network*)", profile)
 
     def test_malformed_policy_fails_closed(self):
+        # Editing policy without policy-accept: pin gate blocks first
+        # (v0.3.0), and accept refuses to pin a malformed policy.
         (self.state / "policy.yaml").write_text("rules: [unclosed\n  - verb: x")
         result = self.submit(self.job())
         self.assertEqual(result["status"], "denied", result)
+        self.assertIn("pin mismatch", result["reason"])
+        refused = client.send(self.sock, {"type": "policy-accept"})
+        self.assertEqual(refused["status"], "error")
+        self.assertIn("malformed", refused["reason"])
         events = [e["event"] for e in self.daemon.audit.read_all()]
-        self.assertIn("policy_malformed", events)
+        self.assertIn("pin_blocked", events)
+        self.assertIn("policy_accept_refused", events)
 
     def test_shell_rule_rejected_in_policy(self):
         with self.assertRaises(Exception):
@@ -490,6 +502,9 @@ class MuseXTest(unittest.TestCase):
         seed = bytes(range(32))
         ClientStore(self.state / "clients.json").pair_pubkey(
             "muse-cloud", ed25519.public_key(seed).hex())
+        # Pairing changes clients.json: Ken re-accepts the pin.
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        self.assertEqual(accepted["status"], "ok", accepted)
         job = self.job(job_id="job-file-1")
         envelope = sign_ed25519(seed.hex(), "muse-cloud", job)
         inbox = self.state / "inbox"; inbox.mkdir(exist_ok=True)
@@ -515,6 +530,330 @@ class MuseXTest(unittest.TestCase):
             time.sleep(0.1)
         result = json.loads(outbox_file.read_text())
         self.assertEqual(result["status"], "error", result)
+
+    # -- policy/clients hash pinning (v0.3.0) -----------------------------------
+    def test_missing_pin_blocks_until_accept(self):
+        (self.state / "policy-pins.json").unlink()
+        result = self.submit(self.job())
+        self.assertEqual(result["status"], "denied", result)
+        self.assertIn("no policy pin", result["reason"])
+        status = client.send(self.sock, {"type": "status"})
+        self.assertEqual(status["pin"]["state"], "missing")
+        self.assertEqual(status["policy_rules"], 0)
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        self.assertEqual(accepted["status"], "ok", accepted)
+        self.assertEqual(self.submit(self.job())["status"], "done")
+
+    def test_tampered_policy_blocked_until_accept(self):
+        policy = self.state / "policy.yaml"
+        policy.write_text(policy.read_text().replace(
+            "timeout_s: 10", "timeout_s: 9999", 1))
+        result = self.submit(self.job())
+        self.assertEqual(result["status"], "denied", result)
+        self.assertIn("pin mismatch", result["reason"])
+        self.assertEqual(result["pin"]["files"]["policy.yaml"], "mismatch")
+        self.assertEqual(result["pin"]["files"]["clients.json"], "ok")
+        status = client.send(self.sock, {"type": "status"})
+        self.assertEqual(status["pin"]["state"], "mismatch")
+        events = [e for e in self.daemon.audit.read_all()
+                  if e["event"] == "pin_blocked"]
+        self.assertTrue(events)
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        self.assertEqual(accepted["status"], "ok", accepted)
+        self.assertEqual(self.submit(self.job())["status"], "done")
+        events = [e["event"] for e in self.daemon.audit.read_all()]
+        self.assertIn("policy_accepted", events)
+
+    def test_tampered_clients_blocked_before_auth(self):
+        clients_path = self.state / "clients.json"
+        clients = json.loads(clients_path.read_text())
+        clients["mallory"] = "ab" * 32
+        clients_path.write_text(json.dumps(clients))
+        # Even the legitimate client is refused: tampered clients.json
+        # never gets to authenticate anyone.
+        result = self.submit(self.job())
+        self.assertEqual(result["status"], "denied", result)
+        self.assertIn("clients.json: mismatch", result["reason"])
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        self.assertEqual(accepted["status"], "ok", accepted)
+        self.assertEqual(self.submit(self.job())["status"], "done")
+
+    def test_writable_pin_file_untrusted(self):
+        pins = self.state / "policy-pins.json"
+        self.assertEqual(pins.stat().st_mode & 0o222, 0)
+        pins.chmod(0o644)
+        result = self.submit(self.job())
+        self.assertEqual(result["status"], "denied", result)
+        self.assertEqual(result["pin"]["state"], "untrusted")
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        self.assertEqual(accepted["status"], "ok", accepted)
+        self.assertEqual(pins.stat().st_mode & 0o222, 0)
+        self.assertEqual(self.submit(self.job())["status"], "done")
+
+    def test_policy_accept_refused_from_file_transport(self):
+        policy = self.state / "policy.yaml"
+        policy.write_text(policy.read_text() + "\n# tampered\n")
+        inbox = self.state / "inbox"; inbox.mkdir(exist_ok=True)
+        (inbox / "accept.json").write_text(json.dumps(
+            {"type": "policy-accept"}))
+        outbox_file = self.state / "outbox" / "accept.json"
+        for _ in range(100):
+            if outbox_file.exists():
+                break
+            time.sleep(0.1)
+        result = json.loads(outbox_file.read_text())
+        self.assertEqual(result["status"], "error", result)
+        # The file-carried accept changed nothing: still blocked.
+        self.assertEqual(self.submit(self.job())["status"], "denied")
+
+    def test_approve_blocked_by_pin_stays_parked(self):
+        result = self.submit(self.job(verb="render"))
+        self.assertEqual(result["status"], "parked", result)
+        policy = self.state / "policy.yaml"
+        policy.write_text(policy.read_text() + "\n# edited\n")
+        approved = client.send(self.sock, {"type": "approve",
+                                           "job_id": result["job_id"]})
+        self.assertEqual(approved["status"], "denied", approved)
+        self.assertIn("pin mismatch", approved["reason"])
+        status = client.send(self.sock, {"type": "status"})
+        self.assertIn(result["job_id"], status["parked"])
+        client.send(self.sock, {"type": "policy-accept"})
+        approved = client.send(self.sock, {"type": "approve",
+                                           "job_id": result["job_id"]})
+        self.assertEqual(approved["status"], "done", approved)
+
+    def test_status_shows_pin_ok(self):
+        status = client.send(self.sock, {"type": "status"})
+        self.assertEqual(status["pin"]["state"], "ok")
+        self.assertEqual(status["pin"]["files"],
+                         {"policy.yaml": "ok", "clients.json": "ok"})
+        self.assertGreater(status["policy_rules"], 0)
+
+    # -- remote approval + status heartbeat -----------------------------------
+    def pair_approver(self, seed=bytes(range(32, 64)), name="ken"):
+        ClientStore(self.state / "clients.json").pair_approver(
+            name, ed25519.public_key(seed).hex())
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        assert accepted["status"] == "ok", accepted
+        return seed
+
+    def inbox_drop(self, name, message):
+        inbox = self.state / "inbox"; inbox.mkdir(exist_ok=True)
+        (inbox / f"{name}.json").write_text(json.dumps(message))
+        # Daemon names outbox results by job_id when it knows one.
+        expected = name
+        if message.get("type") == "approval":
+            expected = message["approval"]["job_id"]
+        outbox_file = self.state / "outbox" / f"{expected}.json"
+        if outbox_file.exists():
+            outbox_file.unlink()
+        for _ in range(100):
+            if outbox_file.exists():
+                break
+            time.sleep(0.1)
+        return json.loads(outbox_file.read_text())
+
+    def test_remote_approval_via_inbox_runs_parked_job(self):
+        seed = self.pair_approver()
+        result = self.submit(self.job(verb="render"))
+        self.assertEqual(result["status"], "parked", result)
+        self.assertEqual(len(result["input_hash"]), 64)
+        message = sign_approval(seed.hex(), "ken", result["job_id"],
+                                result["input_hash"])
+        approved = self.inbox_drop("approval-1", message)
+        self.assertEqual(approved["status"], "done", approved)
+        events = [e for e in self.daemon.audit.read_all()
+                  if e.get("job_id") == result["job_id"]]
+        approved_events = [e for e in events if e["event"] == "approved"]
+        self.assertEqual(approved_events[-1]["by"], "remote:ken")
+        self.assertEqual(approved_events[-1]["input_hash"],
+                         result["input_hash"])
+
+    def test_remote_approval_replay_nonce_rejected(self):
+        seed = self.pair_approver()
+        first = self.submit(self.job(verb="render"))
+        msg = sign_approval(seed.hex(), "ken", first["job_id"],
+                            first["input_hash"], nonce="aa" * 16)
+        self.assertEqual(self.inbox_drop("appr-a", msg)["status"], "done")
+        # Same nonce signed onto a second parked job: still replay.
+        second = self.submit(self.job(verb="render"))
+        msg2 = sign_approval(seed.hex(), "ken", second["job_id"],
+                             second["input_hash"], nonce="aa" * 16)
+        rejected = self.inbox_drop("appr-b", msg2)
+        self.assertEqual(rejected["status"], "denied", rejected)
+        self.assertIn("replay", rejected["reason"])
+        status = client.send(self.sock, {"type": "status"})
+        self.assertIn(second["job_id"], status["parked"])
+        events = [e["event"] for e in self.daemon.audit.read_all()]
+        self.assertIn("approval_rejected", events)
+
+    def test_remote_approval_expired_wrong_hash_wrong_key(self):
+        seed = self.pair_approver()
+        result = self.submit(self.job(verb="render"))
+        expired = sign_approval(
+            seed.hex(), "ken", result["job_id"], result["input_hash"],
+            ttl_s=60, issued_at=int(time.time()) - 3600)
+        out = self.inbox_drop("appr-expired", expired)
+        self.assertEqual(out["status"], "denied")
+        self.assertIn("expired", out["reason"])
+        wrong_hash = sign_approval(seed.hex(), "ken", result["job_id"],
+                                   "0" * 64)
+        out = self.inbox_drop("appr-hash", wrong_hash)
+        self.assertEqual(out["status"], "denied")
+        self.assertIn("input_hash", out["reason"])
+        other_seed = bytes(range(64, 96))
+        wrong_key = sign_approval(other_seed.hex(), "ken",
+                                  result["job_id"], result["input_hash"])
+        out = self.inbox_drop("appr-key", wrong_key)
+        self.assertEqual(out["status"], "denied")
+        self.assertIn("bad approval signature", out["reason"])
+        unknown = sign_approval(seed.hex(), "mallory", result["job_id"],
+                                result["input_hash"])
+        out = self.inbox_drop("appr-unknown", unknown)
+        self.assertEqual(out["status"], "denied")
+        self.assertIn("unknown approver", out["reason"])
+        # None of the failures consumed the job: valid approval works.
+        good = sign_approval(seed.hex(), "ken", result["job_id"],
+                             result["input_hash"])
+        self.assertEqual(self.inbox_drop("appr-good", good)["status"], "done")
+
+    def test_approver_role_separation(self):
+        submitter_seed = bytes(range(32))
+        store = ClientStore(self.state / "clients.json")
+        store.pair_pubkey("muse-cloud",
+                          ed25519.public_key(submitter_seed).hex())
+        # Same key cannot be registered as approver.
+        with self.assertRaises(ValueError):
+            store.pair_approver(
+                "ken", ed25519.public_key(submitter_seed).hex())
+        seed = self.pair_approver()
+        # Approver identity cannot submit jobs.
+        envelope = sign_ed25519(seed.hex(), "ken", self.job())
+        out = client.send(self.sock, {"type": "submit",
+                                      "envelope": envelope})
+        self.assertEqual(out["status"], "denied")
+        self.assertIn("cannot submit", out["reason"])
+        # Submitter seed signing as approver: bad signature.
+        result = self.submit(self.job(verb="render"))
+        forged = sign_approval(submitter_seed.hex(), "ken",
+                               result["job_id"], result["input_hash"])
+        out = self.inbox_drop("appr-forged", forged)
+        self.assertEqual(out["status"], "denied")
+        self.assertIn("bad approval signature", out["reason"])
+
+    def test_approver_pairing_needs_policy_accept(self):
+        seed = bytes(range(32, 64))
+        ClientStore(self.state / "clients.json").pair_approver(
+            "ken", ed25519.public_key(seed).hex())
+        # clients.json changed, pin not re-accepted: everything blocks,
+        # including a correctly signed approval.
+        result = self.submit(self.job(verb="render"))
+        self.assertEqual(result["status"], "denied")
+        self.assertIn("pin mismatch", result["reason"])
+        accepted = client.send(self.sock, {"type": "policy-accept"})
+        self.assertEqual(accepted["status"], "ok", accepted)
+        result = self.submit(self.job(verb="render"))
+        self.assertEqual(result["status"], "parked", result)
+        msg = sign_approval(seed.hex(), "ken", result["job_id"],
+                            result["input_hash"])
+        self.assertEqual(self.inbox_drop("appr-pin", msg)["status"], "done")
+
+    def test_status_heartbeat_file_and_cli(self):
+        result = self.submit(self.job(verb="render"))
+        self.assertEqual(result["status"], "parked")
+        status_file = self.state / "status.json"
+        heartbeat = json.loads(status_file.read_text())
+        self.assertEqual(heartbeat["pin"]["state"], "ok")
+        self.assertIn(result["job_id"], heartbeat["parked"])
+        entry = heartbeat["jobs"][result["job_id"]]
+        self.assertEqual(entry["state"], "parked")
+        self.assertEqual(entry["input_hash"], result["input_hash"])
+        self.assertEqual(entry["last_event"], "parked")
+        self.assertGreaterEqual(entry["elapsed_s"], 0)
+        self.assertIn("updated_at_iso", heartbeat)
+        status = client.send(self.sock, {"type": "status"})
+        self.assertIn("heartbeat", status)
+        self.assertEqual(
+            status["heartbeat"]["jobs"][result["job_id"]]["state"],
+            "parked")
+        approved = client.send(self.sock, {"type": "approve",
+                                           "job_id": result["job_id"]})
+        self.assertEqual(approved["status"], "done")
+        heartbeat = json.loads(status_file.read_text())
+        entry = heartbeat["jobs"][result["job_id"]]
+        self.assertEqual(entry["state"], "done")
+        self.assertEqual(entry["last_event"], "done")
+        self.assertIsNotNone(entry["finished_at"])
+
+    def test_status_heartbeat_shows_running(self):
+        job = self.job(scene=b"# MUSEX_SLEEP\n",
+                       params={"scene": "scene.py", "frames": [1],
+                               "timeout_s": 2})
+        holder = {}
+        thread = threading.Thread(
+            target=lambda: holder.update(result=self.submit(job)))
+        thread.start()
+        entry = None
+        for _ in range(100):
+            try:
+                heartbeat = json.loads(
+                    (self.state / "status.json").read_text())
+            except (ValueError, OSError):
+                heartbeat = {}
+            entry = heartbeat.get("jobs", {}).get(job["job_id"])
+            if entry and entry["state"] == "running":
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["state"], "running")
+        self.assertEqual(entry["last_event"], "running")
+        thread.join(timeout=15)
+        # Fake blender sleeps 30s; the 2s timeout ends it. The point
+        # is the running state was visible in the heartbeat mid-job.
+        self.assertEqual(holder["result"]["status"], "timeout")
+
+    def test_approver_cli_helpers(self):
+        key_file = self.root / "ken-approver.key"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["--state-dir", str(self.state),
+                           "approver-keygen", "--out", str(key_file)])
+        self.assertEqual(rc, 0)
+        printed = out.getvalue()
+        seed_hex = key_file.read_text().strip()
+        self.assertNotIn(seed_hex, printed)  # private never printed
+        self.assertEqual(key_file.stat().st_mode & 0o777, 0o600)
+        public_key = ed25519.public_key(bytes.fromhex(seed_hex)).hex()
+        self.assertIn(public_key, printed)
+        # Refuses to overwrite an existing approval key.
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main(["--state-dir", str(self.state),
+                           "approver-keygen", "--out", str(key_file)])
+        self.assertEqual(rc, 1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["--state-dir", str(self.state),
+                           "pair-approver", "ken", public_key])
+        self.assertEqual(rc, 0)
+        self.assertIn("policy-accept", out.getvalue())
+        client.send(self.sock, {"type": "policy-accept"})
+        result = self.submit(self.job(verb="render"))
+        self.assertEqual(result["status"], "parked", result)
+        approval_file = self.root / "approval.json"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["sign-approval", "--approver", "ken",
+                           "--key-file", str(key_file),
+                           "--job-id", result["job_id"],
+                           "--status-file", str(self.state / "status.json"),
+                           "--out", str(approval_file)])
+        self.assertEqual(rc, 0, out.getvalue())
+        message = json.loads(approval_file.read_text())
+        self.assertEqual(message["type"], "approval")
+        self.assertEqual(message["approval"]["input_hash"],
+                         result["input_hash"])
+        approved = self.inbox_drop("appr-cli", message)
+        self.assertEqual(approved["status"], "done", approved)
 
     def test_status_lists_parked(self):
         result = self.submit(self.job(verb="render"))
