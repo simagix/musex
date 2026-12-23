@@ -98,11 +98,17 @@ def seatbelt_profile(job_dir: Path, state_dir: Path, read_paths: list[Path]) -> 
 
 
 def scrubbed_env(job_dir: Path, job_id: str, verb: str) -> dict[str, str]:
-    """No credentials, tokens, or .env values ever reach a worker."""
+    """No credentials, tokens, or .env values ever reach a worker.
+    HOME/TMPDIR/cache vars all point inside the job dir: macOS system
+    shims (xcrun behind /usr/bin/python3) write cache files, and in
+    the cage those writes must land in the one writable place or the
+    shim spams stderr (macOS CI, Dec 23, 2026)."""
     return {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(job_dir),
         "TMPDIR": str(job_dir / "tmp"),
+        "XDG_CACHE_HOME": str(job_dir / "cache"),
+        "CLANG_MODULE_CACHE_PATH": str(job_dir / "cache" / "clang"),
         "LANG": "en_US.UTF-8",
         "MUSEX_JOB_ID": job_id,
         "MUSEX_VERB": verb,
@@ -115,6 +121,7 @@ def run_worker(argv: list[str], job_dir: Path, state_dir: Path,
                job_id: str, verb: str, log) -> WorkerResult:
     job_dir = job_dir.resolve(strict=False)
     (job_dir / "tmp").mkdir(parents=True, exist_ok=True)
+    (job_dir / "cache" / "clang").mkdir(parents=True, exist_ok=True)
     # The executable itself (Blender.app, or the fake in tests) must be
     # readable/executable inside the cage; its directory joins read_paths.
     exe = Path(argv[0])

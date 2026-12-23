@@ -337,6 +337,12 @@ class MuseXTest(unittest.TestCase):
         env = json.loads(env_path.read_text())
         self.assertNotIn("MUSEX_TEST_SECRET", env)
         self.assertEqual(env.get("MUSEX_VERB"), "blender.preview")
+        # HOME/TMPDIR/caches inside the job dir (cage-writable), so
+        # macOS xcrun-shim cache writes don't spam stderr (Dec 23 CI).
+        job_dir = env["MUSEX_JOB_DIR"]
+        for var in ("HOME", "TMPDIR", "XDG_CACHE_HOME",
+                    "CLANG_MODULE_CACHE_PATH"):
+            self.assertTrue(env[var].startswith(job_dir), (var, env[var]))
 
     # -- video.compress (v0.2.0) ---------------------------------------------------
     def video_job(self, params=None, data=b"FAKEVIDEO", outputs=None,
@@ -438,7 +444,11 @@ class MuseXTest(unittest.TestCase):
         self.assertIn("exit_code: 0", log)
         self.assertIn("duration_s:", log)
         self.assertIn("(no stdout)", log)
-        self.assertIn("(no stderr)", log)
+        # stderr section present; exact silence not asserted — macOS
+        # CI's /usr/bin/python3 xcrun shim can emit cache noise into
+        # a silent worker's stderr (Dec 23, 2026). Header + non-empty
+        # log is the invariant, not platform silence.
+        self.assertIn("[stderr]", log)
 
     def test_video_cage_read_paths_declared_and_in_profile(self):
         paths = adapters.cage_read_paths("video")

@@ -2,6 +2,12 @@
 
 ## 0.3.0 — 2026-12-23 (staging; VERSION held at 0.3.0 per Ken)
 
+- macOS CI fix: worker env cache vars (`XDG_CACHE_HOME`,
+  `CLANG_MODULE_CACHE_PATH`, alongside HOME/TMPDIR) point inside the
+  job dir so the xcrun shim behind `/usr/bin/python3` writes its
+  cache in the cage instead of spamming a silent worker's stderr;
+  silent-worker test asserts header/non-empty log/stderr section,
+  not exact platform silence.
 - Repo hygiene: GitHub Actions CI (ubuntu + macos × Python
   3.10/3.12/3.13, full unittest suite), README links to the film,
   Short, and blog, `.gitignore` excludes local probes/scratch
