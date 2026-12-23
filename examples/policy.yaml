@@ -15,3 +15,10 @@ rules:
     path: ~/BlenderJobs/**
     approval: ask
     constraints: { timeout_s: 7200, network: false }
+
+  # Cheap, reversible: compression runs while the daemon is up.
+  # Input is spool-only (signed envelope); preset names only, no flags.
+  - verb: video.compress
+    path: ~/VideoJobs/**
+    approval: auto
+    constraints: { timeout_s: 3600, network: false }

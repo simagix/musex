@@ -20,6 +20,7 @@ def _config(args: argparse.Namespace) -> DaemonConfig:
     return DaemonConfig(
         state_dir=Path(args.state_dir).expanduser(),
         blender_bin=args.blender_bin,
+        ffmpeg_bin=args.ffmpeg_bin,
     )
 
 
@@ -30,6 +31,7 @@ def main(argv: list[str] | None = None) -> int:
                         version=f"v{__version__}")
     parser.add_argument("--state-dir", default="~/.musex")
     parser.add_argument("--blender-bin", default="blender")
+    parser.add_argument("--ffmpeg-bin", default="ffmpeg")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="run the daemon (foreground; launchd in production)")
     sub.add_parser("stop")

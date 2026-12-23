@@ -14,6 +14,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+STDERR_TAIL_LIMIT = 2000  # chars; failure evidence, not a log dump
+
+
+def stderr_tail(stderr: str, limit: int = STDERR_TAIL_LIMIT) -> str:
+    """Bounded tail of worker stderr for outbox/audit failure records.
+    Without it a cage dyld failure is just "exit 71" (Dec 23, 2026)."""
+    text = (stderr or "").strip()
+    if len(text) <= limit:
+        return text
+    return "[truncated] ..." + text[-(limit - 16):]
+
+
 @dataclass
 class WorkerResult:
     status: str  # done | failed | timeout | killed
@@ -37,8 +49,18 @@ def seatbelt_profile(job_dir: Path, state_dir: Path, read_paths: list[Path]) -> 
     minimal grant set, no cache-write or read-all needed)."""
     job_dir = job_dir.resolve(strict=False)
     state_dir = state_dir.resolve(strict=False)
-    reads = "\n".join(
-        f'  (subpath "{p.resolve(strict=False)}")' for p in read_paths)
+
+    def sb(path: Path) -> str:  # profile-string escaping, no injection
+        return str(path).replace("\\", "\\\\").replace('"', '\\"')
+
+    seen: set[str] = set()
+    read_lines = []
+    for p in read_paths:
+        resolved = str(p.resolve(strict=False))
+        if resolved not in seen:
+            seen.add(resolved)
+            read_lines.append(f'  (subpath "{sb(Path(resolved))}")')
+    reads = "\n".join(read_lines)
     return f"""(version 1)
 (import "system.sb")
 (allow process-exec)
@@ -64,13 +86,13 @@ def seatbelt_profile(job_dir: Path, state_dir: Path, read_paths: list[Path]) -> 
   (subpath "/private/var/db/dyld")
   (subpath "/var/db/dyld")
   (subpath "/Applications")
-  (subpath "{job_dir}")
+  (subpath "{sb(job_dir)}")
 {reads})
 (allow file-write* (subpath "/dev"))
-(deny file-read* (subpath "{state_dir}"))
-(deny file-write* (subpath "{state_dir}"))
-(allow file-read* (subpath "{job_dir}"))
-(allow file-write* (subpath "{job_dir}"))
+(deny file-read* (subpath "{sb(state_dir)}"))
+(deny file-write* (subpath "{sb(state_dir)}"))
+(allow file-read* (subpath "{sb(job_dir)}"))
+(allow file-write* (subpath "{sb(job_dir)}"))
 (deny network*)
 """
 

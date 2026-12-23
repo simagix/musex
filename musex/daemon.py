@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -22,7 +23,7 @@ from .audit import AuditLog
 from .auth import Authenticator, ClientStore
 from .policy import Policy, PolicyError, canonical
 from .schema import SchemaError, validate_job
-from .worker import run_worker
+from .worker import run_worker, stderr_tail
 
 PARKED_TTL_S = 24 * 3600
 DEFAULT_TIMEOUT_S = 600
@@ -33,6 +34,7 @@ class DaemonConfig:
     state_dir: Path = field(default_factory=lambda: Path.home() / ".musex")
     home: Path = field(default_factory=Path.home)
     blender_bin: str = "blender"
+    ffmpeg_bin: str = "ffmpeg"
     parked_ttl_s: float = PARKED_TTL_S
 
     @property
@@ -167,7 +169,7 @@ class Daemon:
         constraints = decision.rule.constraints if decision.rule else {}
         if constraints.get("network"):
             return self._finish(job, job_dir, "denied",
-                                "network grants are not supported in Phase 1")
+                                "network grants are not supported")
         record = {"job": job, "principal": principal, "verb": verb,
                   "approval": decision.approval, "constraints": constraints,
                   "state": "parked" if decision.approval == "ask" else "approved",
@@ -223,19 +225,53 @@ class Daemon:
         rule_timeout = record["constraints"].get("timeout_s", DEFAULT_TIMEOUT_S)
         asked = job["params"].get("timeout_s", rule_timeout)
         timeout_s = min(float(asked), float(rule_timeout))
-        argv = adapters.build_argv(job["adapter"], self.cfg.blender_bin, job, job_dir)
-        read_paths = [canonical(job["resource"], self.cfg.home)]
+        argv = adapters.build_argv(
+            job["adapter"],
+            {"blender_bin": self.cfg.blender_bin,
+             "ffmpeg_bin": self.cfg.ffmpeg_bin},
+            job, job_dir)
+        read_paths = [canonical(job["resource"], self.cfg.home),
+                      *adapters.cage_read_paths(job["adapter"])]
         self.audit.record("running", job_id=job_id, verb=record["verb"],
                           timeout_s=timeout_s)
+        started_at = datetime.now(timezone.utc)
+        started_mono = time.monotonic()
         result = run_worker(argv, job_dir, self.state_dir, read_paths, timeout_s,
                             job_id, record["verb"],
                             lambda ev, **kw: self.audit.record(ev, **kw))
-        (job_dir / "outputs" / "log.txt").write_text(
-            result.stdout + ("\n[stderr]\n" + result.stderr if result.stderr else ""))
+        duration_s = time.monotonic() - started_mono
+        finished_at = datetime.now(timezone.utc)
+        # Daemon-written header: declared log.txt is never empty, even
+        # when the worker is silent (ffmpeg with -nostats, live test-3
+        # Dec 23, 2026: empty log failed manifest verification).
+        header = (
+            "musex job log\n"
+            f"job_id: {job_id}\n"
+            f"verb: {record['verb']}\n"
+            f"adapter: {job['adapter']}\n"
+            f"status: {result.status}\n"
+            f"exit_code: {result.exit_code}\n"
+            f"cage: {result.cage}\n"
+            f"timeout_s: {timeout_s}\n"
+            f"started_at: {started_at.isoformat()}\n"
+            f"finished_at: {finished_at.isoformat()}\n"
+            f"duration_s: {duration_s:.3f}\n"
+        )
+        outputs_dir = job_dir / "outputs"
+        outputs_dir.mkdir(parents=True, exist_ok=True)
+        (outputs_dir / "log.txt").write_text(
+            header
+            + "\n[stdout]\n" + (result.stdout or "(no stdout)\n")
+            + "\n[stderr]\n" + (result.stderr or "(no stderr)\n"))
+        tail = stderr_tail(result.stderr)
+        fail_extra: dict[str, Any] = {"exit_code": result.exit_code,
+                                      "cage": result.cage}
+        if tail:
+            fail_extra["stderr_tail"] = tail
         if result.status != "done":
             return self._finish(job, job_dir, result.status,
                                 f"worker exit {result.exit_code}",
-                                exit_code=result.exit_code, cage=result.cage)
+                                **fail_extra)
         # Output manifest verification: zero-output success is impossible.
         manifest, missing = [], []
         for out in job["outputs"]:
@@ -253,13 +289,13 @@ class Daemon:
         if missing or not manifest:
             return self._finish(job, job_dir, "failed",
                                 f"declared outputs missing/empty: {missing or job['outputs']}",
-                                exit_code=result.exit_code, cage=result.cage)
+                                **fail_extra)
         max_bytes = record["constraints"].get("max_output_bytes")
         total = sum(m["bytes"] for m in manifest)
         if max_bytes and total > max_bytes:
             return self._finish(job, job_dir, "failed",
                                 f"output {total} bytes exceeds cap {max_bytes}",
-                                exit_code=result.exit_code, cage=result.cage)
+                                **fail_extra)
         return self._finish(job, job_dir, "done", "ok",
                             exit_code=result.exit_code, cage=result.cage,
                             manifest=manifest)

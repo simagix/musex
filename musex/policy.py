@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import yamlmini
+from .adapters import known_verb
 
 
 class PolicyError(ValueError):
@@ -131,6 +132,9 @@ class Policy:
                 raise PolicyError(f"rule {idx}: verb must be 'adapter.verb'")
             if verb.split(".")[0] == "shell":
                 raise PolicyError(f"rule {idx}: there is no shell adapter, ever")
+            if not known_verb(verb):
+                raise PolicyError(f"rule {idx}: unknown verb {verb!r} "
+                                  "(not in adapter registry)")
             if not isinstance(path, str) or not path:
                 raise PolicyError(f"rule {idx}: path required")
             if approval not in ("auto", "ask"):

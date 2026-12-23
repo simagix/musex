@@ -218,8 +218,13 @@ execution in disguise (`scene.py` is arbitrary Python; tests are
 repo code), so every worker runs:
 
 - As a subprocess under a **Seatbelt profile** scoped to the job's
-  directory plus the adapter's declared read paths. Writes outside
-  fail at the OS level, whatever the script attempts.
+  directory plus the adapter's declared read paths. Declared paths
+  are explicit per adapter in reviewed code (e.g. video declares the
+  Homebrew `lib`/`opt`/`Cellar` prefixes so ffmpeg's dylibs load;
+  blender declares none), validated narrow at import — absolute,
+  two-plus components, no wildcards, never user-data roots, never
+  read-all, never client-supplied. Writes outside fail at the OS
+  level, whatever the script attempts.
 - **No network** unless the ACL rule explicitly grants it (no v1
   rule does).
 - **Scrubbed environment:** no credentials, tokens, or `.env` values
@@ -228,8 +233,9 @@ repo code), so every worker runs:
   `musex stop`, kills running workers; status records `killed`,
   not `done`.
 - **Honest exit codes.** The `--python-exit-code 1` lesson,
-  generalized: a crashed worker reports `failed` with its exit code.
-  Zero-output success is impossible (§3 manifest check).
+  generalized: a crashed worker reports `failed` with its exit code
+  and a bounded `stderr_tail` (2000 chars) in the result and audit
+  record. Zero-output success is impossible (§3 manifest check).
 
 Belt and suspenders: the ACL decides *whether* a verb may run; the
 cage limits *what it can touch* if it misbehaves.
@@ -243,11 +249,20 @@ grows by adding adapters, never by widening one into a shell.
 | Adapter | Verbs | Preview form | Typical approval |
 |---|---|---|---|
 | **blender** (exists) | `preview`, `render` | Still frames + contact sheet | preview auto, render ask |
+| **video** (v0.2.0) | `compress` | Draft preset output | auto |
 | **assemble** | `probe`, `validate`, `assemble` | ffprobe report, validator output | probe/validate auto, assemble ask |
 | **tts** | `synthesize`, `measure`, `mix` | Duration report, short sample | sample auto, full ask |
 | **files** | `list`, `read`, `write`, `trash` | Unified diff / move manifest | read auto, write/trash ask |
 | **vscode** | `open`, `diff`, `reveal` | The diff, in Ken's editor | auto (window, not hands) |
 | **checks** | `run-tests`, `lint`, `typecheck` | Test report | auto; fixed command table |
+
+Registry rule (v0.2.0): every adapter declares executable config,
+verbs, per-verb param schema, validation, and daemon-owned argv
+construction in `musex/adapters.py`. Muse supplies intent +
+parameters; the daemon builds argv from fixed templates. No client
+string becomes a flag. `video.compress` is preset-only
+(`youtube-1440p`/`youtube-720p`/`draft`), spool input only,
+`-protocol_whitelist file`; adding a preset is a reviewed code change.
 
 Hard rules for every adapter:
 

@@ -5,7 +5,8 @@ MuseX holds them, and only opens the doors on Ken's list.
 
 > Codex has Astra. I built MuseX.
 
-Muse sends typed, signed requests — `blender.preview`, `blender.render` —
+Muse sends typed, signed requests — `blender.preview`, `blender.render`,
+`video.compress` —
 never shell commands. The daemon checks each request against Ken's
 rulebook (`~/.musex/policy.yaml`, default deny), parks anything marked
 `ask` until Ken approves that one job, runs approved work in a caged
@@ -29,8 +30,10 @@ ever, by design.
 
 ## Status
 
-Phase 1 (daemon core + Blender parity) built and tested in staging,
-Dec 20, 2026. **Not installed on Ken's Mac, not published.** Spec:
+v0.1.0 live on Ken's Mac mini since Dec 20, 2026 (daemon + Blender).
+v0.2.0 (adapter registry + `video.compress`) built and tested in
+staging Dec 21, 2026; live Mac test pending Ken's review. Repo
+private while security questions are tightened. Spec:
 [`musex-daemon-spec.md`](musex-daemon-spec.md).
 
 ## Layout
@@ -44,11 +47,11 @@ musex/            Python stdlib-only implementation (no pip deps)
   ed25519.py      pure-Python RFC 8032 signing (stdlib only)
   schema.py       strict job schema; unknown adapter/verb/field rejected
   worker.py       subprocess cage: Seatbelt profile (macOS), timeout+kill, scrubbed env
-  adapters.py     Blender adapter argv (--python-exit-code 1)
+  adapters.py     adapter registry: per-app rules, daemon-owned argv
   audit.py        append-only JSONL audit log
   client.py       job builder + socket client
   cli.py          musex serve/stop/status/approve/reject/pair/unpair/submit
-tests/            unittest acceptance suite + fake Blender
+tests/            unittest acceptance suite + fake Blender/ffmpeg
 examples/         example policy.yaml
 ```
 
@@ -59,7 +62,7 @@ cd ~/workspace/musex
 python3 -m unittest discover -s tests -v
 ```
 
-30 tests, stdlib only, fake Blender — no real Blender needed. On Linux
+42 tests, stdlib only, fake Blender/ffmpeg — no real binaries needed. On Linux
 the Seatbelt cage is unavailable; the daemon logs `cage_unavailable`
 per job and runs with ACL + scrubbed env + timeout only. On macOS it
 generates a Seatbelt profile per job and runs the worker under
@@ -129,5 +132,13 @@ python3 -m musex --state-dir /tmp/musex-demo/state stop
 - **Admin commands** (approve/reject/stop/status) use the 0600 socket
   as same-user local trust — i.e. Ken at his own machine. Job submission
   always requires a signed envelope.
-- **Network grants** in a rule are rejected in Phase 1 (no v1 rule
-  grants network; the cage denies it regardless).
+- **Network grants** in a rule are rejected (no rule grants network;
+  the cage denies it regardless).
+- **ffmpeg is preset-only** (v0.2.0): `video.compress` takes a preset
+  name, spool input, and plain output name. Raw flags/argv from the
+  client are schema-rejected — ffmpeg filter syntax is code-adjacent
+  and never crosses the envelope. The video adapter declares narrow
+  cage read paths (Homebrew `lib`/`opt`/`Cellar` prefixes) so ffmpeg's
+  dylibs load inside Seatbelt; declared paths are validated at import
+  and never widen to read-all. Worker failures return a bounded
+  `stderr_tail` in the result and audit log.
